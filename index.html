@@ -78,8 +78,9 @@
     <div class="card">
       <div class="row" style="justify-content:space-between"><div><span class="badge" id="lotProgress">出品 0 / 0</span> <span class="badge" id="remainPool">残り 0</span></div><div class="row"><span class="badge you" id="mySeatLabel">あなた: -</span><span class="badge turn" id="turnIndicator">ターン: -</span></div></div>
       <div class="row" style="justify-content:space-between;margin-top:12px;align-items:flex-end"><div><div class="muted">現在の出品</div><div class="lot-name" id="curName">-</div></div><div style="text-align:right"><div class="muted">現在値 / 最高入札</div><div class="lot-price"><span id="curBid">0</span> pt <span class="muted" id="curLeader" style="font-size:1rem">未入札</span></div></div></div>
-      <div class="row" style="margin-top:14px"><label for="bidAmount" style="margin:0">入札額（pt）</label><input id="bidAmount" type="number" min="1" step="1" inputmode="numeric" placeholder="1以上" style="width:120px"><button id="btnBid" class="primary">この金額で入札</button><button id="btnPass" class="warn">パス（降りる）</button><button id="btnUndo" class="ghost">1手戻す</button><button id="btnEndNow" class="ghost">ここで終了</button></div>
+      <div class="row" style="margin-top:14px"><label for="bidAmount" style="margin:0">入札額（pt）</label><input id="bidAmount" type="number" min="1" step="1" inputmode="numeric" placeholder="1以上" style="width:120px"><button id="btnBid" class="primary">この金額で入札</button><button id="btnPass" class="warn">パス（降りる）</button><button id="btnUndo" class="ghost" title="ホスト（P1）のみ操作できます">1手戻す（ホスト）</button><button id="btnEndNow" class="ghost" title="ホスト（P1）のみ操作できます">ここで終了（ホスト）</button></div>
       <div class="muted">現在の最高額より高い整数を入力してください（最低1pt）。</div>
+      <div id="turnHelp" class="muted" style="margin-top:4px"></div>
       <div id="auctionMsg" class="muted" style="margin-top:8px"></div>
     </div>
     <div class="grid-2">
@@ -121,6 +122,8 @@
   function updatePoolCount(){ $("poolCount").textContent=`${parsePoolText($("poolInput").value).length}体`; }
   function setStatus(text,ok=false){const el=$("connStatus");el.textContent=text;el.className=ok?"badge ok":"badge";}
   function showView(name){$("viewSetup").classList.toggle("hidden",name!=="setup");$("viewAuction").classList.toggle("hidden",name!=="auction");$("viewResult").classList.toggle("hidden",name!=="result");$("btnLeave").classList.toggle("hidden",name==="setup");}
+  function isHostSeat(g){return (g.host||"p1")===state.seat;}
+  function canActOnAuctionTurn(g){return state.mode==="offline"||g.turn===state.seat;}
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 
   function roomEndpoint(){
@@ -224,7 +227,7 @@
   function handleBid(addPt){
     const g=state.game;if(!g||g.phase!=="auction"||state.writePending)return;
     const actor=actorForAction(g);
-    if(state.mode==="firebase"&&g.turn!==actor){$("auctionMsg").textContent=`現在の操作は ${g.turn.toUpperCase()} です。`;return;}
+    if(!canActOnAuctionTurn(g)){$("auctionMsg").textContent=`現在は ${g.turn.toUpperCase()} のターンです。入札・パスは各自のターンに操作できます。`;return;}
     if(g.leader===actor){$("auctionMsg").textContent="最高入札者は連続入札できません。";return;}
     if(g.passed[actor]){$("auctionMsg").textContent="パスしたプレイヤーはこの出品に再入札できません。";return;}
     if(g.players[actor].picks.length>=g.maxSlots){$("auctionMsg").textContent="枠が上限に達しています。";return;}
@@ -250,7 +253,7 @@
   function handlePass(){
     const g=state.game;if(!g||g.phase!=="auction"||state.writePending)return;
     const actor=actorForAction(g);
-    if(state.mode==="firebase"&&g.turn!==actor){$("auctionMsg").textContent=`現在の操作は ${g.turn.toUpperCase()} です。`;return;}
+    if(!canActOnAuctionTurn(g)){$("auctionMsg").textContent=`現在は ${g.turn.toUpperCase()} のターンです。入札・パスは各自のターンに操作できます。`;return;}
     const next=cloneGame(g);
     pushHistory(next);
     next.passed[actor]=true;
@@ -266,12 +269,12 @@
   }
   function handleUndo(){
     const g=state.game;if(!g||!g.history?.length||state.writePending)return;
-    if(state.mode==="firebase"&&(g.host||"p1")!==state.seat){$("auctionMsg").textContent="一手戻す操作はホスト（P1）のみ可能です。";return;}
+    if(!isHostSeat(g)){$("auctionMsg").textContent="一手戻す操作はホスト（P1）のみ可能です。";return;}
     const history=[...g.history],prev=history.pop();prev.history=history;prev.logs.unshift("1手戻しました");commitGame(prev);
   }
   function handleEndNow(){
     const g=state.game;if(!g||state.writePending)return;
-    if(state.mode==="firebase"&&(g.host||"p1")!==state.seat){$("auctionMsg").textContent="終了操作はホスト（P1）のみ可能です。";return;}
+    if(!isHostSeat(g)){$("auctionMsg").textContent="終了操作はホスト（P1）のみ可能です。";return;}
     const next=cloneGame(g);pushHistory(next);next.phase="result";next.logs.unshift("手動で終了しました");commitGame(next);
   }
 
@@ -292,16 +295,17 @@
     const total=g.queue.length;
     $("lotProgress").textContent=`出品 ${Math.min(g.index+1,total)} / ${total}`;
     $("remainPool").textContent=`残り ${Math.max(0,total-g.index-1)}`;
-    $("mySeatLabel").textContent=state.mode==="offline"?"ローカル試遊（両プレイヤー操作）":`あなた: ${state.seat.toUpperCase()}`;
-    $("turnIndicator").textContent=`入札ターン: ${g.turn.toUpperCase()}`;
+    $("mySeatLabel").textContent=state.mode==="offline"?"ローカル試遊: P1（ホスト）":`あなた: ${state.seat.toUpperCase()}${isHostSeat(g)?"（ホスト）":"（参加側）"}`;
+    $("turnIndicator").textContent=`入札ターン: ${g.turn.toUpperCase()}${state.mode==="firebase"&&state.seat===g.turn?"（あなた）":""}`;
+    $("turnHelp").textContent=state.mode==="firebase"&&g.turn!==state.seat?`${g.turn.toUpperCase()}のターンです。あなたのターンになると入札・パスを操作できます。ホスト限定ではありません。`:`${g.turn===state.seat?"あなた":"ローカル試遊側"}のターンです。`;
     $("curName").textContent=g.queue[g.index]??"-";$("curBid").textContent=g.currentBid;$("curLeader").textContent=g.leader?`最高: ${g.leader.toUpperCase()}`:"未入札";
     const actor=actorForAction(g),me=g.players[actor];
-    const notMyTurn=state.mode==="firebase"&&g.turn!==state.seat;
+    const notMyTurn=!canActOnAuctionTurn(g);
     $("bidAmount").max=me.points;
     $("bidAmount").disabled=state.writePending||notMyTurn||me.picks.length>=g.maxSlots||g.leader===actor||g.passed[actor];
     $("btnBid").disabled=$("bidAmount").disabled||me.points<=g.currentBid;
-    $("btnPass").disabled=state.writePending||(state.mode==="firebase"&&g.turn!==state.seat);
-    const isHost=state.mode!=="firebase"||(g.host||"p1")===state.seat;
+    $("btnPass").disabled=state.writePending||notMyTurn;
+    const isHost=isHostSeat(g);
     $("btnUndo").disabled=state.writePending||!isHost||!g.history?.length;
     $("btnEndNow").disabled=state.writePending||!isHost;
     for(const seat of["p1","p2"]){
