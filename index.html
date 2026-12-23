@@ -101,7 +101,7 @@
   const DEFAULT_POOL=["カイリュー","サーフゴー","ブリジュラス","ガチグマ","ヘイラッシャ","キョジオーン","マスカーニャ","アシレーヌ","タケルライコ","オーガポン","グライオン","アーマーガア"].join("\n");
   const LS_POOL="sv_draft_pool_v1", LS_FB="sv_draft_fb_v1";
   const $=(id)=>document.getElementById(id);
-  const state={mode:"idle",seat:"p1",room:"",dbUrl:"",apiKey:"",authToken:"",pollTimer:null,game:null,remoteUpdatedAt:null};
+  const state={mode:"idle",seat:"p1",room:"",dbUrl:"",apiKey:"",authToken:"",pollTimer:null,game:null,remoteUpdatedAt:null,writePending:false};
 
   function parsePoolText(text){
     const seen=new Set();
@@ -160,14 +160,33 @@
   function startPolling(){
     stopPolling();
     state.pollTimer=setInterval(async()=>{
-      if(state.mode!=="firebase")return;
-      try{const remote=await fbGet();if(remote.value && (!state.game||remote.value.updatedAt!==state.game.updatedAt)){state.game=remote.value;state.remoteUpdatedAt=remote.value.updatedAt;render();}}catch(e){setStatus("再接続中...",false);}
+      if(state.mode!=="firebase"||state.writePending)return;
+      try{
+        const remote=await fbGet();
+        if(state.writePending)return;
+        if(remote.value && (!state.game||remote.value.updatedAt>state.game.updatedAt)){
+          state.game=remote.value;state.remoteUpdatedAt=remote.value.updatedAt;render();
+        }
+      }catch(e){setStatus("再接続中...",false);}
     },650);
   }
   async function commitGame(next){
-    next.updatedAt=Date.now();
+    if(state.mode==="firebase"&&state.writePending)return;
+    const expectedUpdatedAt=state.remoteUpdatedAt;
+    next.updatedAt=state.mode==="firebase"?(expectedUpdatedAt??0)+1:Date.now();
     state.game=next;render();
-    if(state.mode==="firebase"){const expectedUpdatedAt=state.remoteUpdatedAt;try{await fbConditionalPut(next,expectedUpdatedAt);setStatus(`同期中: ${state.room}`,true);}catch(e){$("auctionMsg").textContent=`送信エラー: ${e.message}`;}}
+    if(state.mode==="firebase"){
+      state.writePending=true;render();
+      try{
+        await fbConditionalPut(next,expectedUpdatedAt);
+        setStatus(`同期中: ${state.room}`,true);
+      }catch(e){
+        $("auctionMsg").textContent=`送信エラー: ${e.message}`;
+        if(state.game)render();
+      }finally{
+        state.writePending=false;render();
+      }
+    }
   }
 
   function availableSeat(g){
@@ -203,7 +222,7 @@
     return state.mode==="offline" ? (g.turn||"p1") : state.seat;
   }
   function handleBid(addPt){
-    const g=state.game;if(!g||g.phase!=="auction")return;
+    const g=state.game;if(!g||g.phase!=="auction"||state.writePending)return;
     const actor=actorForAction(g);
     if(state.mode==="firebase"&&g.turn!==actor){$("auctionMsg").textContent=`現在の操作は ${g.turn.toUpperCase()} です。`;return;}
     if(g.leader===actor){$("auctionMsg").textContent="最高入札者は連続入札できません。";return;}
@@ -213,42 +232,47 @@
     if(!Number.isInteger(nextBid)||nextBid<1){$("auctionMsg").textContent="入札額は1pt以上の整数で入力してください。";return;}
     if(nextBid<=g.currentBid){$("auctionMsg").textContent=`現在の最高額（${g.currentBid}pt）より高い金額を入力してください。`;return;}
     if(nextBid>g.players[actor].points){$("auctionMsg").textContent="ポイント不足です。";return;}
-    pushHistory(g);
-    g.currentBid=nextBid;g.leader=actor;
+    const next=cloneGame(g);
+    pushHistory(next);
+    next.currentBid=nextBid;next.leader=actor;
     const opponent=otherSeat(actor);
-    g.logs.unshift(`${actor.toUpperCase()} が ${g.queue[g.index]} に ${nextBid}pt 入札`);
+    next.logs.unshift(`${actor.toUpperCase()} が ${g.queue[g.index]} に ${nextBid}pt 入札`);
     $("bidAmount").value="";
-    if(g.passed[opponent]){
-      awardCurrentLot(g,actor);
-      advanceLot(g);
+    if(next.passed[opponent]){
+      awardCurrentLot(next,actor);
+      advanceLot(next);
     }else{
-      g.turn=opponent;
+      next.turn=opponent;
     }
     $("auctionMsg").textContent="";
-    commitGame(g);
+    commitGame(next);
   }
   function handlePass(){
-    const g=state.game;if(!g||g.phase!=="auction")return;
+    const g=state.game;if(!g||g.phase!=="auction"||state.writePending)return;
     const actor=actorForAction(g);
     if(state.mode==="firebase"&&g.turn!==actor){$("auctionMsg").textContent=`現在の操作は ${g.turn.toUpperCase()} です。`;return;}
-    pushHistory(g);
-    g.passed[actor]=true;
-    g.logs.unshift(`${actor.toUpperCase()} がパス`);
-    if(g.passed.p1&&g.passed.p2){
-      if(g.leader)awardCurrentLot(g,g.leader);else g.logs.unshift(`${g.queue[g.index]} は流札`);
-      advanceLot(g);
+    const next=cloneGame(g);
+    pushHistory(next);
+    next.passed[actor]=true;
+    next.logs.unshift(`${actor.toUpperCase()} がパス`);
+    if(next.passed.p1&&next.passed.p2){
+      if(next.leader)awardCurrentLot(next,next.leader);else next.logs.unshift(`${next.queue[next.index]} は流札`);
+      advanceLot(next);
     }else{
-      g.turn=otherSeat(actor);
+      next.turn=otherSeat(actor);
     }
     $("auctionMsg").textContent="";
-    commitGame(g);
+    commitGame(next);
   }
   function handleUndo(){
-    const g=state.game;if(!g||!g.history?.length)return;
-    const prev=g.history.pop();prev.history=g.history;prev.logs.unshift("1手戻しました");commitGame(prev);
+    const g=state.game;if(!g||!g.history?.length||state.writePending)return;
+    if(state.mode==="firebase"&&(g.host||"p1")!==state.seat){$("auctionMsg").textContent="一手戻す操作はホスト（P1）のみ可能です。";return;}
+    const history=[...g.history],prev=history.pop();prev.history=history;prev.logs.unshift("1手戻しました");commitGame(prev);
   }
   function handleEndNow(){
-    const g=state.game;if(!g)return;pushHistory(g);g.phase="result";g.logs.unshift("手動で終了しました");commitGame(g);
+    const g=state.game;if(!g||state.writePending)return;
+    if(state.mode==="firebase"&&(g.host||"p1")!==state.seat){$("auctionMsg").textContent="終了操作はホスト（P1）のみ可能です。";return;}
+    const next=cloneGame(g);pushHistory(next);next.phase="result";next.logs.unshift("手動で終了しました");commitGame(next);
   }
 
   function renderPlayerList(ul,picks){
@@ -274,10 +298,12 @@
     const actor=actorForAction(g),me=g.players[actor];
     const notMyTurn=state.mode==="firebase"&&g.turn!==state.seat;
     $("bidAmount").max=me.points;
-    $("bidAmount").disabled=notMyTurn||me.picks.length>=g.maxSlots||g.leader===actor||g.passed[actor];
+    $("bidAmount").disabled=state.writePending||notMyTurn||me.picks.length>=g.maxSlots||g.leader===actor||g.passed[actor];
     $("btnBid").disabled=$("bidAmount").disabled||me.points<=g.currentBid;
-    $("btnPass").disabled=state.mode==="firebase"&&g.turn!==state.seat;
-    $("btnUndo").disabled=!g.history?.length;
+    $("btnPass").disabled=state.writePending||(state.mode==="firebase"&&g.turn!==state.seat);
+    const isHost=state.mode!=="firebase"||(g.host||"p1")===state.seat;
+    $("btnUndo").disabled=state.writePending||!isHost||!g.history?.length;
+    $("btnEndNow").disabled=state.writePending||!isHost;
     for(const seat of["p1","p2"]){
       $(`${seat}Card`).classList.toggle("active-turn",g.turn===seat);
       $(`${seat}Card`).classList.toggle("my-seat",state.mode==="firebase"&&state.seat===seat);
