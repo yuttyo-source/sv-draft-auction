@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SV Draft Auction (1v1 Sync)</title>
+  <style>
+    :root { --bg:#0f172a; --panel:#162033; --panel-2:#1e2b44; --border:#2c3e5e; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --warn:#f59e0b; --danger:#f87171; --ok:#34d399; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Hiragino Sans","Noto Sans JP",sans-serif; line-height:1.5; }
+    .wrap { max-width:960px; margin:0 auto; padding:16px; }
+    h1,h2,h3 { margin:0 0 10px; }
+    h1 { font-size:1.25rem; } h2 { font-size:1rem; color:var(--muted); }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:12px; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .grid-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    @media (max-width:720px){ .grid-2 { grid-template-columns:1fr; } }
+    label { display:block; font-size:.85rem; color:var(--muted); margin-bottom:4px; }
+    input,textarea,select { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:.95rem; }
+    textarea { min-height:130px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+    button { background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 14px; font-size:.95rem; font-weight:600; cursor:pointer; }
+    button:hover:not(:disabled){ border-color:var(--accent); }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    button.primary { background:#0284c7; border-color:#38bdf8; color:#fff; }
+    button.warn { background:#92400e; border-color:var(--warn); color:#fff; }
+    button.ghost { background:transparent; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:.78rem; background:var(--panel-2); border:1px solid var(--border); color:var(--muted); }
+    .badge.ok { color:var(--ok); border-color:#059669; }
+    .lot-name { font-size:1.8rem; font-weight:800; }
+    .lot-price { font-size:2rem; font-weight:800; color:var(--warn); }
+    .slot-list { list-style:none; margin:8px 0 0; padding:0; }
+    .slot-list li { display:flex; justify-content:space-between; padding:6px 8px; border-bottom:1px solid rgba(148,163,184,.14); font-size:.92rem; }
+    .muted { color:var(--muted); font-size:.88rem; } .err { color:var(--danger); font-size:.88rem; margin-top:6px; } .hidden { display:none; }
+    .log { max-height:150px; overflow:auto; font-size:.85rem; color:var(--muted); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:8px 10px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="row" style="justify-content:space-between;margin-bottom:12px">
+    <div><h1>SV Draft Auction</h1><div class="muted">1v1 リアルタイム同期 / 200pt・5pt刻み・時間制限なし</div></div>
+    <div class="row"><span id="connStatus" class="badge">未接続</span><button id="btnLeave" class="ghost hidden">退出</button></div>
+  </div>
+
+  <section id="viewSetup">
+    <div class="card">
+      <h2>ルーム接続（Firebase Realtime Database）</h2>
+      <div class="grid-2">
+        <div><label>あなたの役割</label><select id="seatSelect"><option value="p1">Player 1（ホスト・プール設定可）</option><option value="p2">Player 2（参加側）</option></select></div>
+        <div><label>ルームコード</label><div class="row"><input id="roomCode" maxlength="12" style="flex:1" placeholder="例: SV1234"><button id="btnGenCode" type="button">採番</button></div></div>
+      </div>
+      <details style="margin-top:10px">
+        <summary class="muted" style="cursor:pointer">Firebase設定（初回のみ・ブラウザ保存）</summary>
+        <div class="grid-2" style="margin-top:8px">
+          <div><label>databaseURL</label><input id="fbDbUrl" placeholder="https://xxxx-default-rtdb.firebaseio.com"></div>
+          <div><label>apiKey（匿名認証を使う場合）</label><input id="fbApiKey" placeholder="AIza..."></div>
+        </div>
+        <div style="margin-top:8px"><label>認証トークン（任意・手動認証用）</label><input id="fbAuthToken" placeholder="Firebase ID トークン"></div>
+      </details>
+      <div class="row" style="margin-top:12px"><button id="btnConnect" class="primary">ルームに入る</button><button id="btnOfflineTest" type="button">同期なしローカル試遊</button></div>
+      <div id="setupErr" class="err"></div>
+    </div>
+    <div class="card">
+      <h2>全体プール（開示・1行1体）</h2>
+      <div class="grid-2" style="margin-bottom:8px">
+        <div><label>今回の出品数</label><input id="drawCount" type="number" min="3" max="60" value="8"></div>
+        <div><label>最大枠数（1人あたり・3以上で対戦可）</label><input id="maxSlots" type="number" min="3" max="6" value="6"></div>
+      </div>
+      <textarea id="poolInput"></textarea>
+      <div class="row" style="margin-top:8px;justify-content:space-between"><span id="poolCount" class="muted">0体</span><div class="row"><button id="btnSavePool" type="button">保存</button><button id="btnStartDraft" class="primary" type="button">ドラフト開始（P1）</button></div></div>
+    </div>
+  </section>
+
+  <section id="viewAuction" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><div><span class="badge" id="lotProgress">出品 0 / 0</span> <span class="badge" id="remainPool">残り 0</span></div><div class="muted" id="mySeatLabel">操作: -</div></div>
+      <div class="row" style="justify-content:space-between;margin-top:12px;align-items:flex-end"><div><div class="muted">現在の出品</div><div class="lot-name" id="curName">-</div></div><div style="text-align:right"><div class="muted">現在値 / 最高入札</div><div class="lot-price"><span id="curBid">0</span> pt <span class="muted" id="curLeader" style="font-size:1rem">未入札</span></div></div></div>
+      <div class="row" style="margin-top:14px"><button class="primary" data-bid="5">+5</button><button class="primary" data-bid="10">+10</button><button class="primary" data-bid="25">+25</button><button id="btnPass" class="warn">パス（降りる）</button><button id="btnUndo" class="ghost">1手戻す</button><button id="btnEndNow" class="ghost">ここで終了</button></div>
+      <div id="auctionMsg" class="muted" style="margin-top:8px"></div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><div class="row" style="justify-content:space-between"><h3>Player 1</h3><span class="badge" id="p1Points">200 pt</span></div><div class="muted" id="p1Status">待機中</div><ul class="slot-list" id="p1List"></ul></div>
+      <div class="card"><div class="row" style="justify-content:space-between"><h3>Player 2</h3><span class="badge" id="p2Points">200 pt</span></div><div class="muted" id="p2Status">待機中</div><ul class="slot-list" id="p2List"></ul></div>
+    </div>
+    <div class="card"><h2>ログ</h2><div class="log" id="logBox"></div></div>
+  </section>
+
+  <section id="viewResult" class="hidden">
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>落札結果・見せ合い</h2><div class="row"><button id="btnCopyResult" class="primary">テキストコピー</button><button id="btnBackSetup">設定へ戻る</button></div></div><div id="copyNotice" class="muted" style="margin-top:6px"></div></div>
+    <div class="grid-2"><div class="card"><h3 id="resP1Title">Player 1</h3><ul class="slot-list" id="resP1List"></ul></div><div class="card"><h3 id="resP2Title">Player 2</h3><ul class="slot-list" id="resP2List"></ul></div></div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const START_PT=200, STEP_PT=5;
+  const DEFAULT_POOL=["カイリュー","サーフゴー","ブリジュラス","ガチグマ","ヘイラッシャ","キョジオーン","マスカーニャ","アシレーヌ","タケルライコ","オーガポン","グライオン","アーマーガア"].join("\n");
+  const LS_POOL="sv_draft_pool_v1", LS_FB="sv_draft_fb_v1";
+  const $=(id)=>document.getElementById(id);
+  const state={mode:"idle",seat:"p1",room:"",dbUrl:"",apiKey:"",authToken:"",pollTimer:null,game:null};
+
+  function parsePoolText(text){
+    const seen=new Set();
+    return text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean).filter(s=>{
+      const key=s.normalize("NFKC").toLowerCase();
+      if(seen.has(key)) return false;
+      seen.add(key); return true;
+    });
+  }
+  function makeInitialGame(pool,drawCount,maxSlots){
+    const clean=parsePoolText(pool.join("\n"));
+    const shuffled=[...clean];
+    for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
+    return {phase:"auction",host:"p1",maxSlots,queue:shuffled.slice(0,Math.min(drawCount,shuffled.length)),index:0,currentBid:0,leader:null,turn:"p1",passed:{p1:false,p2:false},players:{p1:{points:START_PT,picks:[]},p2:{points:START_PT,picks:[]}},logs:["ドラフト開始"],history:[],updatedAt:Date.now()};
+  }
+  function cloneGame(g){return JSON.parse(JSON.stringify(g));}
+  function updatePoolCount(){ $("poolCount").textContent=`${parsePoolText($("poolInput").value).length}体`; }
+  function setStatus(text,ok=false){const el=$("connStatus");el.textContent=text;el.className=ok?"badge ok":"badge";}
+  function showView(name){$("viewSetup").classList.toggle("hidden",name!=="setup");$("viewAuction").classList.toggle("hidden",name!=="auction");$("viewResult").classList.toggle("hidden",name!=="result");$("btnLeave").classList.toggle("hidden",name==="setup");}
+  function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+
+  function roomEndpoint(){
+    const base=state.dbUrl.replace(/\/+$/,"");
+    const auth=state.authToken?`?auth=${encodeURIComponent(state.authToken)}`:"";
+    return `${base}/sv_draft_rooms/${encodeURIComponent(state.room)}.json${auth}`;
+  }
+  async function signInAnonymously(apiKey){
+    const res=await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({returnSecureToken:true})
+    });
+    const data=await res.json();
+    if(!res.ok)throw new Error(data.error?.message||`匿名認証 HTTP ${res.status}`);
+    return data.idToken;
+  }
+  async function fbGet(){const res=await fetch(roomEndpoint(),{cache:"no-store"});if(!res.ok)throw new Error(`HTTP ${res.status}`);return {value:await res.json(),etag:res.headers.get("etag")};}
+  async function fbConditionalPut(next){
+    for(let i=0;i<5;i++){
+      const current=await fbGet();
+      if(current.value && current.value.updatedAt !== state.game?.updatedAt) state.game=current.value;
+      const res=await fetch(roomEndpoint(),{method:"PUT",headers:{...{"Content-Type":"application/json"},...(current.etag?{"if-match":current.etag}:{})},body:JSON.stringify(next)});
+      if(res.ok)return true;
+      if(res.status===412)continue;
+      throw new Error(`HTTP ${res.status}`);
+    }
+    throw new Error("競合が解消できませんでした");
+  }
+  function stopPolling(){if(state.pollTimer){clearInterval(state.pollTimer);state.pollTimer=null;}}
+  function startPolling(){
+    stopPolling();
+    state.pollTimer=setInterval(async()=>{
+      if(state.mode!=="firebase")return;
+      try{const remote=await fbGet();if(remote.value && (!state.game||remote.value.updatedAt!==state.game.updatedAt)){state.game=remote.value;render();}}catch(e){setStatus("再接続中...",false);}
+    },650);
+  }
+  async function commitGame(next){
+    next.updatedAt=Date.now();
+    state.game=next;render();
+    if(state.mode==="firebase"){try{await fbConditionalPut(next);setStatus(`同期中: ${state.room}`,true);}catch(e){$("auctionMsg").textContent=`送信エラー: ${e.message}`;}}
+  }
+
+  function availableSeat(g){
+    const p1Full=g.players.p1.picks.length>=g.maxSlots;
+    const p2Full=g.players.p2.picks.length>=g.maxSlots;
+    if(!p1Full&&!p2Full)return g.turn||"p1";
+    if(!p1Full)return"p1";
+    if(!p2Full)return"p2";
+    return null;
+  }
+  function otherSeat(seat){return seat==="p1"?"p2":"p1";}
+  function checkAutoFinish(g){
+    if(g.players.p1.picks.length>=g.maxSlots&&g.players.p2.picks.length>=g.maxSlots||g.index>=g.queue.length){
+      g.phase="result";g.logs.unshift("ドラフト終了");
+    }
+  }
+  function advanceLot(g){
+    g.index++;
+    g.currentBid=0;g.leader=null;g.passed={p1:false,p2:false};
+    const next=availableSeat(g);
+    g.turn=next||otherSeat(g.turn);
+    checkAutoFinish(g);
+  }
+  function awardCurrentLot(g,winner){
+    const name=g.queue[g.index],price=g.currentBid,w=g.players[winner];
+    if(w.picks.length<g.maxSlots&&w.points>=price){w.points-=price;w.picks.push({name,price});g.logs.unshift(`${winner.toUpperCase()} が ${name} を ${price}pt で落札`);}
+    else g.logs.unshift(`${name} は枠/ポイント不足で流札`);
+  }
+  function pushHistory(g){
+    g.history.push(cloneGame(g));g.history=g.history.slice(-50);
+  }
+  function actorForAction(g){
+    if(state.mode==="offline"){
+      return g.turn && !g.passed[g.turn] ? g.turn : availableSeat(g);
+    }
+    return state.seat;
+  }
+  function handleBid(addPt){
+    const g=state.game;if(!g||g.phase!=="auction")return;
+    const actor=actorForAction(g);
+    if(state.mode==="firebase"&&g.turn!==actor){$("auctionMsg").textContent=`現在の操作は ${g.turn.toUpperCase()} です。`;return;}
+    if(g.leader===actor){$("auctionMsg").textContent="最高入札者は連続入札できません。";return;}
+    if(g.players[actor].picks.length>=g.maxSlots){$("auctionMsg").textContent="枠が上限に達しています。";return;}
+    const nextBid=g.currentBid+addPt;
+    if(nextBid%STEP_PT!==0||nextBid>g.players[actor].points){$("auctionMsg").textContent="ポイント不足です。";return;}
+    pushHistory(g);
+    g.currentBid=nextBid;g.leader=actor;g.passed[actor]=false;
+    const opponent=otherSeat(actor);
+    g.turn=g.passed[opponent]?actor:opponent;
+    g.logs.unshift(`${actor.toUpperCase()} が ${g.queue[g.index]} に ${nextBid}pt 入札`);
+    $("auctionMsg").textContent="";
+    commitGame(g);
+  }
+  function handlePass(){
+    const g=state.game;if(!g||g.phase!=="auction")return;
+    const actor=actorForAction(g);
+    if(state.mode==="firebase"&&g.turn!==actor){$("auctionMsg").textContent=`現在の操作は ${g.turn.toUpperCase()} です。`;return;}
+    pushHistory(g);
+    g.passed[actor]=true;
+    g.logs.unshift(`${actor.toUpperCase()} がパス`);
+    if(g.passed.p1&&g.passed.p2){
+      if(g.leader)awardCurrentLot(g,g.leader);else g.logs.unshift(`${g.queue[g.index]} は流札`);
+      advanceLot(g);
+    }else{
+      g.turn=otherSeat(actor);
+    }
+    $("auctionMsg").textContent="";
+    commitGame(g);
+  }
+  function handleUndo(){
+    const g=state.game;if(!g||!g.history?.length)return;
+    const prev=g.history.pop();prev.history=g.history;prev.logs.unshift("1手戻しました");commitGame(prev);
+  }
+  function handleEndNow(){
+    const g=state.game;if(!g)return;pushHistory(g);g.phase="result";g.logs.unshift("手動で終了しました");commitGame(g);
+  }
+
+  function renderPlayerList(ul,picks){
+    ul.innerHTML="";
+    if(!picks.length){ul.innerHTML='<li class="muted">なし</li>';return;}
+    picks.forEach((item,i)=>{const li=document.createElement("li");li.innerHTML=`<span>${i+1}. ${escapeHtml(item.name)}</span><span>${item.price} pt</span>`;ul.appendChild(li);});
+  }
+  function render(){
+    const g=state.game;if(!g)return;
+    if(g.phase==="result"){
+      showView("result");
+      $("resP1Title").textContent=`Player 1（${g.players.p1.picks.length}体 / 残${g.players.p1.points}pt）`;
+      $("resP2Title").textContent=`Player 2（${g.players.p2.picks.length}体 / 残${g.players.p2.points}pt）`;
+      renderPlayerList($("resP1List"),g.players.p1.picks);renderPlayerList($("resP2List"),g.players.p2.picks);return;
+    }
+    showView("auction");
+    const total=g.queue.length;
+    $("lotProgress").textContent=`出品 ${Math.min(g.index+1,total)} / ${total}`;
+    $("remainPool").textContent=`残り ${Math.max(0,total-g.index-1)}`;
+    $("mySeatLabel").textContent=state.mode==="offline"?"操作: ローカル試遊":`操作: ${state.seat.toUpperCase()} / ターン: ${g.turn.toUpperCase()}`;
+    $("curName").textContent=g.queue[g.index]??"-";$("curBid").textContent=g.currentBid;$("curLeader").textContent=g.leader?`最高: ${g.leader.toUpperCase()}`:"未入札";
+    const actor=actorForAction(g),me=g.players[actor];
+    document.querySelectorAll("[data-bid]").forEach(btn=>{
+      const add=Number(btn.dataset.bid);
+      btn.disabled=me.picks.length>=g.maxSlots||(g.currentBid+add>me.points)||(state.mode==="firebase"&&g.turn!==state.seat)||g.leader===actor;
+    });
+    $("btnPass").disabled=state.mode==="firebase"&&g.turn!==state.seat;
+    $("btnUndo").disabled=!g.history?.length;
+    for(const seat of["p1","p2"]){
+      const ps=g.players[seat];$(`${seat}Points`).textContent=`${ps.points} pt`;
+      const tags=[];if(g.leader===seat)tags.push("最高入札中");if(g.passed[seat])tags.push("パス済");tags.push(`${ps.picks.length}/${g.maxSlots}枠`);
+      $(`${seat}Status`).textContent=tags.join(" / ");renderPlayerList($(`${seat}List`),ps.picks);
+    }
+    $("logBox").innerHTML=g.logs.map(l=>`<div>${escapeHtml(l)}</div>`).join("");
+  }
+  function buildResultText(){
+    const g=state.game;if(!g)return "";
+    const fmt=(label,p)=>`${label} [残${p.points}pt / ${p.picks.length}体]\n${p.picks.map((x,i)=>`  ${i+1}. ${x.name} (${x.price}pt)`).join("\n")||"  なし"}`;
+    return `${fmt("Player 1",g.players.p1)}\n\n${fmt("Player 2",g.players.p2)}`;
+  }
+
+  $("poolInput").value=localStorage.getItem(LS_POOL)||DEFAULT_POOL;updatePoolCount();
+  $("poolInput").addEventListener("input",updatePoolCount);
+  const savedFb=JSON.parse(localStorage.getItem(LS_FB)||"{}");if(savedFb.dbUrl)$("fbDbUrl").value=savedFb.dbUrl;if(savedFb.apiKey)$("fbApiKey").value=savedFb.apiKey;if(savedFb.authToken)$("fbAuthToken").value=savedFb.authToken;
+  $("btnGenCode").addEventListener("click",()=>{$("roomCode").value="SV"+Math.floor(1000+Math.random()*9000);});
+  $("btnSavePool").addEventListener("click",()=>{localStorage.setItem(LS_POOL,$("poolInput").value);$("setupErr").textContent="プールを保存しました。";});
+
+  $("btnConnect").addEventListener("click",async()=>{
+    const seat=$("seatSelect").value,room=$("roomCode").value.trim().toUpperCase(),dbUrl=$("fbDbUrl").value.trim(),apiKey=$("fbApiKey").value.trim(),authToken=$("fbAuthToken").value.trim();
+    if(!room){$("setupErr").textContent="ルームコードを入力してください。";return;}if(!dbUrl){$("setupErr").textContent="Firebase設定から databaseURL を入力してください。";return;}
+    localStorage.setItem(LS_FB,JSON.stringify({dbUrl,apiKey,authToken}));
+    state.mode="firebase";state.seat=seat;state.room=room;state.dbUrl=dbUrl;state.apiKey=apiKey;state.authToken=authToken;$("setupErr").textContent="";
+    setStatus(`接続中: ${room}`,false);
+    try{
+      if(!state.authToken&&state.apiKey){
+        state.authToken=await signInAnonymously(state.apiKey);
+      }
+      const remote=await fbGet();
+      if(remote.value){state.game=remote.value;setStatus(`同期中: ${room}`,true);startPolling();render();}else{setStatus(`待機中: ${room}（P1開始待ち）`,true);startPolling();}
+    }catch(e){$("setupErr").textContent=`接続失敗: ${e.message}`;setStatus("未接続",false);}
+  });
+
+  $("btnOfflineTest").addEventListener("click",()=>{
+    const pool=parsePoolText($("poolInput").value),drawCount=Math.max(3,Number($("drawCount").value)||8),maxSlots=Math.min(6,Math.max(3,Number($("maxSlots").value)||6));
+    if(pool.length<3){$("setupErr").textContent="プールは3体以上必要です。";return;}
+    localStorage.setItem(LS_POOL,$("poolInput").value);state.mode="offline";state.seat="p1";setStatus("ローカル試遊",true);state.game=makeInitialGame(pool,drawCount,maxSlots);render();
+  });
+  $("btnStartDraft").addEventListener("click",async()=>{
+    if(state.mode==="firebase"&&state.seat!=="p1"){$("setupErr").textContent="ドラフト開始はPlayer 1のみです。";return;}
+    const pool=parsePoolText($("poolInput").value),drawCount=Math.max(3,Number($("drawCount").value)||8),maxSlots=Math.min(6,Math.max(3,Number($("maxSlots").value)||6));
+    if(pool.length<3){$("setupErr").textContent="プールは3体以上必要です。";return;}
+    localStorage.setItem(LS_POOL,$("poolInput").value);
+    if(state.mode==="idle"){state.mode="offline";state.seat="p1";setStatus("ローカル試遊",true);}
+    const g=makeInitialGame(pool,drawCount,maxSlots);await commitGame(g);
+  });
+
+  document.querySelectorAll("[data-bid]").forEach(btn=>btn.addEventListener("click",()=>handleBid(Number(btn.dataset.bid))));
+  $("btnPass").addEventListener("click",handlePass);$("btnUndo").addEventListener("click",handleUndo);$("btnEndNow").addEventListener("click",handleEndNow);
+  $("btnCopyResult").addEventListener("click",async()=>{const txt=buildResultText();try{await navigator.clipboard.writeText(txt);$("copyNotice").textContent="コピーしました。";}catch{$("copyNotice").textContent=txt;}});
+  $("btnBackSetup").addEventListener("click",()=>showView("setup"));
+  $("btnLeave").addEventListener("click",()=>{stopPolling();state.mode="idle";state.game=null;setStatus("未接続",false);showView("setup");});
+})();
+</script>
+</body>
+</html>
